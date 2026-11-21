@@ -273,4 +273,85 @@ PATH="$FAKE_BIN:$PATH" "$AGENT_VOICE_SESSION_BIN" stop >/dev/null
 [[ ! -e "$STATE_DIR/run/session-supervisor.pid" ]]
 TEST
 
+( cd "$REPO_ROOT/lifeos" && bun test >/dev/null 2>&1 ) || { echo "lifeos bun tests failed" >&2; exit 1; }
+
+# LifeOS mode: detection, CLAUDE.md left to LifeOS, settings merge, shim
+# install, patches, and the read-only check. launchctl is faked.
+lifeos_root="$(mktemp -d "${TMPDIR:-/tmp}/agent-voice-setup-lifeos.XXXXXX")"
+trap 'rm -rf -- "$test_root" "$lifeos_root"' EXIT
+mkdir -p "$lifeos_root/home/.claude/LIFEOS/TOOLS" "$lifeos_root/home/.claude/LIFEOS/PULSE" \
+  "$lifeos_root/home/.claude/hooks/handlers" "$lifeos_root/home/.local/bin" "$lifeos_root/tmp" "$lifeos_root/fake-bin"
+C="$lifeos_root/home/.claude"
+printf '%s\n' 'import { PULSE_BASE } from "../PULSE/endpoint";' 'async function notifyVoice(message: string) {' '  // Fire and forget' '}' >"$C/LIFEOS/TOOLS/lifeos.ts"
+printf '%s\n' 'export const PULSE_BASE = process.env.PULSE_URL ?? "http://127.0.0.1:31337"' >"$C/LIFEOS/PULSE/endpoint.ts"
+printf '%s\n' "import { PULSE_BASE } from '../LIFEOS/PULSE/endpoint';" 'fetch(`${PULSE_BASE}/notify`)' >"$C/hooks/PromptProcessing.hook.ts"
+printf '%s\n' "import { PULSE_BASE } from '../LIFEOS/PULSE/endpoint';" 'postIntentVoice(PULSE_BASE, m)' >"$C/hooks/EventLogger.hook.ts"
+printf '%s\n' "import { PULSE_BASE } from '../../LIFEOS/PULSE/endpoint';" 'fetch(`${PULSE_BASE}/notify`)' >"$C/hooks/handlers/VoiceNotification.ts"
+printf '%s\n' 'import { PULSE_BASE } from "../LIFEOS/PULSE/endpoint";' 'fetch(`${PULSE_BASE}/voice/stop`)' >"$C/hooks/VoiceMode.hook.ts"
+printf '%s\n' '# LifeOS routing table' '<!-- agent-voice-setup:claude-begin -->' 'old voice block' '<!-- agent-voice-setup:claude-end -->' >"$C/CLAUDE.md"
+printf '%s\n' '{"env":{"KEEP":"1"},"daidentity":{"name":"Fig","startupCatchphrase":"old"},"hooks":{"SessionStart":[{"matcher":"startup","hooks":[{"type":"command","command":"AGENT_VOICE_SPEAK_LOCK_WAIT_SECONDS=10 \"'"$lifeos_root"'/home/.local/bin/agent-speak\" '"'"'hi'"'"' >/dev/null 2>&1 || true"}]}]}}' >"$C/settings.json"
+printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$lifeos_root/home/.local/bin/agent-speak"
+printf '%s\n' '#!/usr/bin/env bash' 'printf "%s\n" "$*" >>"$LAUNCHCTL_LOG"' >"$lifeos_root/fake-bin/launchctl"
+chmod 755 "$lifeos_root/home/.local/bin/agent-speak" "$lifeos_root/fake-bin/launchctl"
+
+HOME="$lifeos_root/home" TMPDIR="$lifeos_root/tmp" SETUP_PATH="$SETUP" \
+  PATH="$lifeos_root/fake-bin:$PATH" LAUNCHCTL_LOG="$lifeos_root/launchctl.log" bash <<'TEST'
+set -euo pipefail
+source "$SETUP_PATH"
+TEMP_ROOT="$(mktemp -d "$TMPDIR/functions.XXXXXX")"
+lifeos_enabled
+LIFEOS_MODE="off"; ! lifeos_enabled
+LIFEOS_MODE="auto"
+SELECTED_VOICE="fig_warm_deadpan"
+STARTUP_PHRASE="Alone, code. Synced, the Figment!"
+configure_claude >/dev/null
+
+# CLAUDE.md belongs to LifeOS: the old block is gone, the rest is kept.
+grep -Fxq '# LifeOS routing table' "$CLAUDE_INSTRUCTIONS"
+! grep -Fq 'agent-voice-setup:claude-begin' "$CLAUDE_INSTRUCTIONS"
+# settings: shim URL and catchphrase set, plain-mode startup hook removed, other keys kept.
+jq -e '
+  .env.KEEP == "1" and .env.LIFEOS_VOICE_URL == "http://127.0.0.1:31339"
+  and .daidentity.name == "Fig" and .daidentity.startupCatchphrase == "Alone, code. Synced, the Figment!"
+  and ([.hooks.SessionStart[]? | select(.matcher == "startup")] | length) == 0
+' "$CLAUDE_SETTINGS" >/dev/null
+# shim installed and its plist carries the selected voice.
+[[ -f "$LIFEOS_STATE/voice-shim.ts" && -f "$LIFEOS_STATE/voice-patches.ts" ]]
+[[ "$(plutil -extract EnvironmentVariables.AGENT_VOICE_VOICE raw "$VOICE_SHIM_PLIST")" == "fig_warm_deadpan" ]]
+[[ "$(plutil -extract ProgramArguments.1 raw "$VOICE_SHIM_PLIST")" == "$LIFEOS_STATE/voice-shim.ts" ]]
+grep -Fq "bootstrap gui/$(id -u) $VOICE_SHIM_PLIST" "$LAUNCHCTL_LOG"
+# patches applied and registered.
+grep -Fq 'import { PULSE_BASE, VOICE_BASE } from "../LIFEOS/PULSE/endpoint";' "$CLAUDE_DIR/hooks/VoiceMode.hook.ts"
+grep -Fq 'export const VOICE_BASE' "$CLAUDE_DIR/LIFEOS/PULSE/endpoint.ts"
+jq -e '[.patches[].id] | index("voice-split:lifeos-greeting") != null and index("voice-split:env") != null' \
+  "$CLAUDE_DIR/LIFEOS/USER/CONFIG/LocalPatches.json" >/dev/null
+find "$STATE_DIR/backups" -type f -name VoiceMode.hook.ts | grep -q .
+
+# Re-running is a no-op; an empty phrase keeps the current catchphrase.
+before="$(cat "$CLAUDE_DIR/hooks/VoiceMode.hook.ts" "$CLAUDE_SETTINGS" | shasum -a 256)"
+STARTUP_PHRASE=""
+configure_claude >/dev/null
+after="$(cat "$CLAUDE_DIR/hooks/VoiceMode.hook.ts" "$CLAUDE_SETTINGS" | shasum -a 256)"
+[[ "$before" == "$after" ]]
+
+# A LifeOS change that moves an anchor is refused, named, and left untouched.
+printf '%s\n' 'import { PULSE_BASE } from "../LIFEOS/PULSE/endpoint";' 'fetch(`${PULSE_BASE}/voice/halt`)' >"$CLAUDE_DIR/hooks/VoiceMode.hook.ts"
+if out="$(apply_lifeos_patches 2>&1)"; then echo "moved anchor unexpectedly accepted" >&2; exit 1; fi
+grep -Fq 'REFUSED     voice-split:VoiceMode' <<<"$out"
+! grep -Fq 'VOICE_BASE' "$CLAUDE_DIR/hooks/VoiceMode.hook.ts"
+
+# The check reports the regression and changes nothing.
+if lifeos_check >/dev/null 2>&1; then echo "check passed a regressed bridge" >&2; exit 1; fi
+! grep -Fq 'VOICE_BASE' "$CLAUDE_DIR/hooks/VoiceMode.hook.ts"
+# Put the upstream file back so the end-to-end dry run below sees a clean LifeOS.
+printf '%s\n' 'import { PULSE_BASE } from "../LIFEOS/PULSE/endpoint";' 'fetch(`${PULSE_BASE}/voice/stop`)' >"$CLAUDE_DIR/hooks/VoiceMode.hook.ts"
+TEST
+
+# Plain mode on a LifeOS machine when forced, and --lifeos-only dry run end to end.
+HOME="$lifeos_root/home" TMPDIR="$lifeos_root/tmp" PATH="$lifeos_root/fake-bin:$PATH" \
+  LAUNCHCTL_LOG="$lifeos_root/launchctl.log" "$SETUP" --lifeos-only --dry-run --startup-phrase 'Hi.' >"$lifeos_root/dry.out"
+grep -Fq 'set-json' "$lifeos_root/dry.out"
+grep -Fq 'daidentity.startupCatchphrase Hi.' "$lifeos_root/dry.out"
+! grep -Eq 'git clone|install.sh|huggingface' "$lifeos_root/dry.out"
+
 printf 'setup tests passed\n'

@@ -45,6 +45,29 @@ STARTUP_PHRASE_SET="${AGENT_VOICE_SETUP_STARTUP_PHRASE+1}"
 FOREGROUND_SERVICE_STARTED=0
 TEMP_ROOT=""
 
+# LifeOS mode: detected from the LifeOS launcher, or forced with --lifeos /
+# --no-lifeos. LifeOS owns CLAUDE.md and speaks through its own hooks, so this
+# script owns only the bridge from those hooks to agent-voice.
+LIFEOS_MODE="${AGENT_VOICE_SETUP_LIFEOS:-auto}"
+LIFEOS_ONLY=0
+LIFEOS_CHECK=0
+LIFEOS_LAUNCHER="$CLAUDE_DIR/LIFEOS/TOOLS/lifeos.ts"
+LIFEOS_SOURCE="$SCRIPT_DIR/lifeos"
+LIFEOS_STATE="$STATE_DIR/lifeos"
+VOICE_SHIM_PORT="31339"
+VOICE_SHIM_URL="http://127.0.0.1:$VOICE_SHIM_PORT"
+VOICE_SHIM_LABEL="com.keegoid.voice-shim"
+VOICE_SHIM_PLIST="$HOME/Library/LaunchAgents/$VOICE_SHIM_LABEL.plist"
+LIFEOS_PATCHED_FILES=(
+  "LIFEOS/PULSE/endpoint.ts"
+  "hooks/PromptProcessing.hook.ts"
+  "hooks/EventLogger.hook.ts"
+  "hooks/handlers/VoiceNotification.ts"
+  "hooks/VoiceMode.hook.ts"
+  "LIFEOS/TOOLS/lifeos.ts"
+  "LIFEOS/USER/CONFIG/LocalPatches.json"
+)
+
 usage() {
   cat <<'USAGE'
 Usage: ./setup.sh [options]
@@ -57,6 +80,12 @@ Options:
   --name NAME          Name Claude speaks as: "NAME here." (default: Claude Code).
   --startup-phrase TEXT
                        Phrase spoken once at session start (default: none).
+  --lifeos            Force LifeOS mode (default: detected from ~/.claude/LIFEOS).
+  --no-lifeos         Force plain Claude Code mode even when LifeOS is present.
+  --lifeos-only       Only (re)apply the LifeOS voice bridge: shim, settings,
+                       and hook patches. Run this after every LifeOS upgrade.
+  --lifeos-check      Report the LifeOS voice bridge and exit non-zero if any
+                       part is missing. Changes nothing.
   --dry-run           Print the planned operations without changing the laptop.
   --no-play           Generate and validate the test WAV without playing it.
   -h, --help          Show this help.
@@ -139,6 +168,24 @@ parse_args() {
         STARTUP_PHRASE_SET=1
         shift 2
         ;;
+      --lifeos)
+        LIFEOS_MODE="on"
+        shift
+        ;;
+      --no-lifeos)
+        LIFEOS_MODE="off"
+        shift
+        ;;
+      --lifeos-only)
+        LIFEOS_ONLY=1
+        LIFEOS_MODE="on"
+        shift
+        ;;
+      --lifeos-check)
+        LIFEOS_CHECK=1
+        LIFEOS_MODE="on"
+        shift
+        ;;
       --dry-run)
         DRY_RUN=1
         shift
@@ -201,6 +248,19 @@ select_setup_voice() {
 }
 
 select_agent_identity() {
+  if lifeos_enabled; then
+    # LifeOS names the DA and speaks its own closers; only the launcher's
+    # startup catchphrase is ours to set, and an empty answer keeps it.
+    if [[ -t 0 && -z "$STARTUP_PHRASE_SET" && "$LIFEOS_ONLY" -eq 0 ]]; then
+      printf '%s' "LifeOS startup catchphrase [keep current]: "
+      IFS= read -r STARTUP_PHRASE || STARTUP_PHRASE=""
+    fi
+    case "$STARTUP_PHRASE" in
+      *$'\n'*|*$'\r'*) die "startup phrase must be a single line" ;;
+    esac
+    [[ -z "$STARTUP_PHRASE" ]] || say "Startup catchphrase: $STARTUP_PHRASE"
+    return 0
+  fi
   if [[ -t 0 ]]; then
     if [[ -z "$AGENT_NAME" ]]; then
       printf '%s' "Name Claude speaks as [$DEFAULT_AGENT_NAME]: "
@@ -752,11 +812,211 @@ configure_claude_startup_hook() {
 }
 
 configure_claude() {
+  if lifeos_enabled; then
+    say "LifeOS detected: leaving CLAUDE.md and spoken cues to LifeOS"
+    remove_claude_instructions_block
+    configure_claude_permission
+    configure_claude_session_hook
+    STARTUP_PHRASE="" configure_claude_startup_hook
+    configure_lifeos
+    return 0
+  fi
   say "Configuring Claude Code voice timing, helper permission, startup phrase, and server lifecycle"
   write_claude_instructions
   configure_claude_permission
   configure_claude_session_hook
   configure_claude_startup_hook
+}
+
+# --- LifeOS mode -------------------------------------------------------------
+
+lifeos_enabled() {
+  case "$LIFEOS_MODE" in
+    on) return 0 ;;
+    off) return 1 ;;
+    *) [[ -f "$LIFEOS_LAUNCHER" ]] ;;
+  esac
+}
+
+require_bun() {
+  command -v bun >/dev/null || die "bun is required for LifeOS mode (LifeOS itself needs it)"
+}
+
+# Removes an agent-voice block an earlier plain-mode run left in CLAUDE.md;
+# LifeOS keeps that file as its routing table.
+remove_claude_instructions_block() {
+  local stripped original_mode
+  [[ -f "$CLAUDE_INSTRUCTIONS" ]] || return 0
+  grep -Fxq "$CLAUDE_BLOCK_BEGIN" "$CLAUDE_INSTRUCTIONS" || return 0
+  [[ "$(grep -Fxc "$CLAUDE_BLOCK_BEGIN" "$CLAUDE_INSTRUCTIONS")" == "$(grep -Fxc "$CLAUDE_BLOCK_END" "$CLAUDE_INSTRUCTIONS")" ]] ||
+    die "managed Claude voice block markers are unbalanced in $CLAUDE_INSTRUCTIONS"
+  backup_path "$CLAUDE_INSTRUCTIONS"
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    would remove-managed-block "$CLAUDE_INSTRUCTIONS"
+    return 0
+  fi
+  original_mode="$(file_mode "$CLAUDE_INSTRUCTIONS")" || return 1
+  stripped="$(mktemp "$TEMP_ROOT/claude-instructions.XXXXXX")"
+  awk -v begin="$CLAUDE_BLOCK_BEGIN" -v end="$CLAUDE_BLOCK_END" '
+    $0 == begin { managed = 1; next }
+    $0 == end { managed = 0; next }
+    !managed { print }
+  ' "$CLAUDE_INSTRUCTIONS" >"$stripped"
+  mv "$stripped" "$CLAUDE_INSTRUCTIONS"
+  chmod "$original_mode" "$CLAUDE_INSTRUCTIONS"
+}
+
+# Points LifeOS speech at the shim and sets the launcher's catchphrase when one
+# was given. Every other key in settings.json is left as it was.
+configure_lifeos_settings() {
+  local temp_settings
+  backup_path "$CLAUDE_SETTINGS"
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    would set-json "$CLAUDE_SETTINGS" env.LIFEOS_VOICE_URL "$VOICE_SHIM_URL"
+    [[ -z "$STARTUP_PHRASE" ]] ||
+      would set-json "$CLAUDE_SETTINGS" daidentity.startupCatchphrase "$STARTUP_PHRASE"
+    return 0
+  fi
+  mkdir -p "$CLAUDE_DIR"
+  [[ -e "$CLAUDE_SETTINGS" ]] || printf '{}\n' >"$CLAUDE_SETTINGS"
+  jq -e 'type == "object"' "$CLAUDE_SETTINGS" >/dev/null ||
+    die "$CLAUDE_SETTINGS is not a valid JSON object"
+  temp_settings="$(mktemp "$TEMP_ROOT/claude-lifeos-settings.XXXXXX")"
+  jq --arg url "$VOICE_SHIM_URL" --arg phrase "$STARTUP_PHRASE" '
+    .env = (.env // {})
+    | .env.LIFEOS_VOICE_URL = $url
+    | if $phrase != ""
+      then .daidentity = ((.daidentity // {}) | .startupCatchphrase = $phrase)
+      else .
+      end
+  ' "$CLAUDE_SETTINGS" >"$temp_settings" ||
+    die "could not merge LifeOS voice settings into $CLAUDE_SETTINGS"
+  mv "$temp_settings" "$CLAUDE_SETTINGS"
+  chmod 600 "$CLAUDE_SETTINGS"
+}
+
+render_voice_shim_plist() {
+  local bun_path="$1"
+  cat <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Managed by agent-voice-setup (setup.sh --lifeos-only). Edits are replaced. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$VOICE_SHIM_LABEL</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>$bun_path</string>
+    <string>$LIFEOS_STATE/voice-shim.ts</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>VOICE_SHIM_PORT</key><string>$VOICE_SHIM_PORT</string>
+    <key>AGENT_SPEAK</key><string>$AGENT_SPEAK</string>
+    <key>AGENT_VOICE_VOICE</key><string>$SELECTED_VOICE</string>
+    <key>VOICE_SHIM_LOG_DIR</key><string>$STATE_DIR/logs</string>
+    <key>PATH</key><string>$LOCAL_BIN:$(dirname "$bun_path"):/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>$STATE_DIR/logs/voice-shim.out.log</string>
+  <key>StandardErrorPath</key><string>$STATE_DIR/logs/voice-shim.err.log</string>
+</dict>
+</plist>
+EOF
+}
+
+# Installs the shim and patch tool from this repo and (re)starts the shim.
+install_voice_shim() {
+  local bun_path domain rendered
+  bun_path="$(command -v bun)"
+  domain="gui/$(id -u)"
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    would install -m 644 "$LIFEOS_SOURCE/voice-shim.ts" "$LIFEOS_SOURCE/voice-patches.ts" "$LIFEOS_STATE/"
+    would write "$VOICE_SHIM_PLIST" "voice=$SELECTED_VOICE"
+    would launchctl bootstrap "$domain" "$VOICE_SHIM_PLIST"
+    return 0
+  fi
+  mkdir -p "$LIFEOS_STATE" "$STATE_DIR/logs" "$(dirname "$VOICE_SHIM_PLIST")"
+  install -m 644 "$LIFEOS_SOURCE/voice-shim.ts" "$LIFEOS_SOURCE/voice-patches.ts" "$LIFEOS_STATE/"
+  rendered="$(mktemp "$TEMP_ROOT/voice-shim-plist.XXXXXX")"
+  render_voice_shim_plist "$bun_path" >"$rendered"
+  plutil -lint "$rendered" >/dev/null || die "rendered voice shim plist is invalid"
+  backup_path "$VOICE_SHIM_PLIST"
+  mv "$rendered" "$VOICE_SHIM_PLIST"
+  chmod 644 "$VOICE_SHIM_PLIST"
+  restart_launchd_job "$domain" "$VOICE_SHIM_LABEL" "$VOICE_SHIM_PLIST"
+}
+
+# bootout returns before launchd has finished unloading, and a bootstrap in
+# that window fails with "5: Input/output error". Wait for the unload, then
+# retry the bootstrap briefly.
+restart_launchd_job() {
+  local domain="$1" label="$2" plist="$3" attempt
+  launchctl bootout "$domain/$label" >/dev/null 2>&1 || true
+  for attempt in {1..50}; do
+    launchctl print "$domain/$label" >/dev/null 2>&1 || break
+    sleep 0.1
+  done
+  for attempt in {1..5}; do
+    launchctl bootstrap "$domain" "$plist" 2>/dev/null && return 0
+    sleep 1
+  done
+  die "could not start $label (launchctl bootstrap $domain $plist)"
+}
+
+apply_lifeos_patches() {
+  local rel rc=0
+  for rel in "${LIFEOS_PATCHED_FILES[@]}"; do
+    backup_path "$CLAUDE_DIR/$rel"
+  done
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    bun "$LIFEOS_SOURCE/voice-patches.ts" apply --root "$CLAUDE_DIR" --dry-run || rc=$?
+  else
+    bun "$LIFEOS_SOURCE/voice-patches.ts" apply --root "$CLAUDE_DIR" || rc=$?
+  fi
+  [[ "$rc" -eq 0 ]] ||
+    die "some LifeOS voice patches were refused (anchor moved after a LifeOS change); the files named above are untouched, and the rest were applied"
+}
+
+configure_lifeos() {
+  require_bun
+  say "Configuring the LifeOS voice bridge: shim on :$VOICE_SHIM_PORT, settings, and hook patches"
+  configure_lifeos_settings
+  install_voice_shim
+  apply_lifeos_patches
+}
+
+lifeos_check() {
+  local problems=0 plist_voice=""
+  require_bun
+  say "LifeOS voice bridge on $CLAUDE_DIR"
+  bun "$LIFEOS_SOURCE/voice-patches.ts" check --root "$CLAUDE_DIR" || problems=$((problems + 1))
+  if [[ "$(jq -r '.env.LIFEOS_VOICE_URL // ""' "$CLAUDE_SETTINGS" 2>/dev/null)" == "$VOICE_SHIM_URL" ]]; then
+    say "  OK          settings.json env.LIFEOS_VOICE_URL = $VOICE_SHIM_URL"
+  else
+    say "  MISSING     settings.json env.LIFEOS_VOICE_URL (want $VOICE_SHIM_URL)"
+    problems=$((problems + 1))
+  fi
+  if [[ -f "$VOICE_SHIM_PLIST" ]] && grep -Fq "$LIFEOS_STATE/voice-shim.ts" "$VOICE_SHIM_PLIST"; then
+    plist_voice="$(plutil -extract EnvironmentVariables.AGENT_VOICE_VOICE raw "$VOICE_SHIM_PLIST" 2>/dev/null || true)"
+    say "  OK          $VOICE_SHIM_PLIST (voice: ${plist_voice:-agent-speak default})"
+  else
+    say "  MISSING     $VOICE_SHIM_PLIST is absent or not managed by agent-voice-setup"
+    problems=$((problems + 1))
+  fi
+  if curl -fsS --max-time 2 "$VOICE_SHIM_URL/health" >/dev/null 2>&1; then
+    say "  OK          shim answering on $VOICE_SHIM_URL"
+  else
+    say "  DOWN        shim not answering on $VOICE_SHIM_URL"
+    problems=$((problems + 1))
+  fi
+  if [[ "$problems" -eq 0 ]]; then
+    say "LifeOS voice bridge is intact."
+    return 0
+  fi
+  say "LifeOS voice bridge has $problems problem(s). Repair with: $SCRIPT_DIR/setup.sh --lifeos-only"
+  return 1
 }
 
 start_selected_service() {
@@ -922,6 +1182,14 @@ print_summary() {
 
 main() {
   parse_args "$@"
+  if [[ "$LIFEOS_CHECK" -eq 1 ]]; then
+    lifeos_check
+    return
+  fi
+  if [[ "$LIFEOS_ONLY" -eq 1 ]]; then
+    # Post-upgrade repair: no prompts, no agent-voice reinstall, no model download.
+    SELECTED_VOICE="${SELECTED_VOICE:-$SETUP_DEFAULT_VOICE}"
+  fi
   select_setup_voice
   select_agent_identity
   require_platform
@@ -930,6 +1198,15 @@ main() {
     TEMP_ROOT="${TMPDIR:-/tmp}/agent-voice-setup-dry-run"
   else
     TEMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/agent-voice-setup.XXXXXX")"
+  fi
+
+  if [[ "$LIFEOS_ONLY" -eq 1 ]]; then
+    [[ -f "$LIFEOS_LAUNCHER" ]] || die "LifeOS not found at $CLAUDE_DIR (no $LIFEOS_LAUNCHER)"
+    [[ -x "$AGENT_SPEAK" ]] || die "agent-voice is not installed ($AGENT_SPEAK missing); run setup.sh without --lifeos-only first"
+    command -v jq >/dev/null || die "jq is required"
+    configure_lifeos
+    say "LifeOS voice bridge applied. Backups: $BACKUP_DIR"
+    return 0
   fi
 
   install_dependencies

@@ -140,6 +140,40 @@ rewritten in place, and an empty phrase removes the hook. To override the whole 
 AGENT_VOICE_CLAUDE_SPEAKER="My agent here." ./setup.sh
 ```
 
+## LifeOS
+
+When `~/.claude/LIFEOS/TOOLS/lifeos.ts` exists, setup runs in LifeOS mode
+(force it with `--lifeos` or turn it off with `--no-lifeos`). LifeOS owns
+`CLAUDE.md` and speaks through its own hooks, so setup writes no cue block and
+no startup hook. Instead it installs the bridge from those hooks to
+agent-voice:
+
+- `com.keegoid.voice-shim` on `127.0.0.1:31339`, run from
+  `~/.agent-voice/lifeos/voice-shim.ts`. Each message is spoken through
+  `agent-speak`, so it shares the voice lock with every other agent and uses
+  the selected voice. Messages play in order, performance tags such as
+  `[dry]` or `<soft>` are dropped, and `POST /voice/stop` stops playback.
+- `settings.json`: `env.LIFEOS_VOICE_URL` points at the shim, and
+  `--startup-phrase` sets `daidentity.startupCatchphrase`, which the `lifeos`
+  launcher speaks at startup.
+- Six "voice-split" patches to LifeOS files that send speech to
+  `VOICE_BASE` instead of Pulse, whose voice is Fish-only. Each edit is found
+  by its anchor text. An applied patch is left alone, and a file whose anchor
+  moved is refused and named, never half-edited. The patches are registered in
+  `LIFEOS/USER/CONFIG/LocalPatches.json`, so LifeOS's upgrade check reports
+  a regression.
+
+After every LifeOS upgrade:
+
+```bash
+./setup.sh --lifeos-check   # read-only; non-zero if anything is missing
+./setup.sh --lifeos-only    # re-apply the bridge; no reinstall, no download
+```
+
+If a patch is refused, LifeOS changed the code around it: update its anchor in
+`lifeos/voice-patches.ts`, run `bun test lifeos/`, and run `--lifeos-only`
+again. Every touched file is backed up under `~/.agent-voice/backups/` first.
+
 ## Server configuration
 
 `setup.sh` verifies a pinned agent-voice checkout, applies the tracked
