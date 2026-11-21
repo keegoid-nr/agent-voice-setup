@@ -489,6 +489,40 @@ install_agent_voice() {
   else
     "$install_source/install.sh" --source-dir "$install_source" --no-codex-config --no-service
   fi
+  write_install_manifest
+}
+
+# Records what is actually installed. Same keys sync-installed writes (repo,
+# branch, commit, dirty, synced_at), which agent-pr-flow reads to flag install
+# drift; repo is the pinned source clone, so a different working repo is not
+# mistaken for the installed one. installer/overlay say the pinned commit was
+# installed with this repo's overlays on top.
+write_install_manifest() {
+  local manifest="$STATE_DIR/install-manifest.json" temp setup_commit setup_dirty=false
+  setup_commit="$(git -C "$SCRIPT_DIR" rev-parse HEAD 2>/dev/null || true)"
+  [[ -z "$(git -C "$SCRIPT_DIR" status --porcelain 2>/dev/null)" ]] || setup_dirty=true
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    would write "$manifest" "commit=$AGENT_VOICE_COMMIT"
+    return 0
+  fi
+  temp="$(mktemp "$TEMP_ROOT/install-manifest.XXXXXX")"
+  jq -n \
+    --arg repo "$SOURCE_DIR" \
+    --arg commit "$AGENT_VOICE_COMMIT" \
+    --arg url "$AGENT_VOICE_REPO_URL" \
+    --arg setup "$SCRIPT_DIR" \
+    --arg setup_commit "$setup_commit" \
+    --argjson setup_dirty "$setup_dirty" \
+    --arg voice "$SELECTED_VOICE" \
+    --arg mode "$SERVICE_MODE" \
+    --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    '{repo: $repo, branch: "detached", commit: $commit, dirty: false, synced_at: $at,
+      remote: $url, installer: "agent-voice-setup",
+      overlay: {repo: $setup, commit: $setup_commit, dirty: $setup_dirty},
+      default_voice: $voice, service_mode: $mode}' >"$temp"
+  backup_path "$manifest"
+  mv "$temp" "$manifest"
+  chmod 644 "$manifest"
 }
 
 install_session_helper() {

@@ -347,6 +347,23 @@ if lifeos_check >/dev/null 2>&1; then echo "check passed a regressed bridge" >&2
 printf '%s\n' 'import { PULSE_BASE } from "../LIFEOS/PULSE/endpoint";' 'fetch(`${PULSE_BASE}/voice/stop`)' >"$CLAUDE_DIR/hooks/VoiceMode.hook.ts"
 TEST
 
+# The install manifest keeps the keys agent-pr-flow reads and names the real install.
+HOME="$lifeos_root/home" TMPDIR="$lifeos_root/tmp" SETUP_PATH="$SETUP" bash <<'TEST'
+set -euo pipefail
+source "$SETUP_PATH"
+TEMP_ROOT="$(mktemp -d "$TMPDIR/manifest.XXXXXX")"
+mkdir -p "$STATE_DIR"
+printf '{"repo":"/old/agent-voice","commit":"38dc656"}\n' >"$STATE_DIR/install-manifest.json"
+SELECTED_VOICE="fig_warm_deadpan"; SERVICE_MODE="launchd"
+write_install_manifest
+jq -e --arg repo "$SOURCE_DIR" --arg commit "$AGENT_VOICE_COMMIT" '
+  .repo == $repo and .commit == $commit and .branch == "detached" and .dirty == false
+  and (.synced_at | test("^20[0-9]{2}-")) and .installer == "agent-voice-setup"
+  and (.overlay.commit | length) == 40 and .default_voice == "fig_warm_deadpan"
+' "$STATE_DIR/install-manifest.json" >/dev/null
+find "$STATE_DIR/backups" -type f -name install-manifest.json | grep -q .
+TEST
+
 # Plain mode on a LifeOS machine when forced, and --lifeos-only dry run end to end.
 HOME="$lifeos_root/home" TMPDIR="$lifeos_root/tmp" PATH="$lifeos_root/fake-bin:$PATH" \
   LAUNCHCTL_LOG="$lifeos_root/launchctl.log" "$SETUP" --lifeos-only --dry-run --startup-phrase 'Hi.' >"$lifeos_root/dry.out"
