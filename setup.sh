@@ -1175,7 +1175,12 @@ print_summary() {
       say "Lifecycle: run $AGENT_VOICE_SESSION run in a terminal before using voice"
       ;;
   esac
-  say "Claude instructions: $CLAUDE_INSTRUCTIONS"
+  if lifeos_enabled; then
+    say "LifeOS: speech via $VOICE_SHIM_URL ($VOICE_SHIM_LABEL); CLAUDE.md left to LifeOS"
+    say "After a LifeOS upgrade: $SCRIPT_DIR/setup.sh --lifeos-only"
+  else
+    say "Claude instructions: $CLAUDE_INSTRUCTIONS"
+  fi
   say "Claude settings: $CLAUDE_SETTINGS"
   say "Backups: $BACKUP_DIR"
 }
