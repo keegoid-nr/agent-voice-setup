@@ -174,6 +174,31 @@ If a patch is refused, LifeOS changed the code around it: update its anchor in
 `lifeos/voice-patches.ts`, run `bun test lifeos/`, and run `--lifeos-only`
 again. Every touched file is backed up under `~/.agent-voice/backups/` first.
 
+## Voice audition
+
+Any change that can alter how a voice sounds (an mlx-audio or model bump, a
+new voice design) goes through the audition before it reaches the live
+install. Run the candidate on a second port, then:
+
+```bash
+bun audition/audition.ts --server http://127.0.0.1:8881 --reference http://127.0.0.1:8880
+```
+
+It renders eight fixed lines in `fig_warm_deadpan`, measures pitch, length,
+speed and Whisper word error rate, and compares them with
+`audition/baselines/fig_warm_deadpan.json`. It fails when the median pitch
+rises more than 10 Hz on five or more lines, when the pitch peaks rise more
+than 15 Hz on average, or when intelligibility drops. This was calibrated on
+mlx-audio 0.6.7, which passed every other check but sounded too cute.
+
+A pass is not approval: the tool writes an A/B `play.sh`, and the change ships
+only after a listen. Record a new baseline only from a voice that has been
+approved by ear:
+
+```bash
+bun audition/audition.ts --server http://127.0.0.1:8880 --write-baseline
+```
+
 ## Server configuration
 
 `setup.sh` verifies a pinned agent-voice checkout, applies the tracked

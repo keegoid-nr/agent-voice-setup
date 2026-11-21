@@ -274,6 +274,7 @@ PATH="$FAKE_BIN:$PATH" "$AGENT_VOICE_SESSION_BIN" stop >/dev/null
 TEST
 
 ( cd "$REPO_ROOT/lifeos" && bun test >/dev/null 2>&1 ) || { echo "lifeos bun tests failed" >&2; exit 1; }
+( cd "$REPO_ROOT/audition" && bun test >/dev/null 2>&1 ) || { echo "audition bun tests failed" >&2; exit 1; }
 
 # LifeOS mode: detection, CLAUDE.md left to LifeOS, settings merge, shim
 # install, patches, and the read-only check. launchctl is faked.
