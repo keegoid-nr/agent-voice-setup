@@ -32,9 +32,9 @@ _COOL_STREET_DEADPAN = (
 
 _FIG_WARM_DEADPAN = (
     "A young woman voice actor with a mid-range tone and dry deadpan confidence. "
-    "Street-smart, neon-lit back-alley cool under pressure. "
-    "Not bubbly and no high-pitched or fast-paced genki. "
-    "A touch warmer and more human, with a faint dry half-smile under the words."
+    "Street-smart, neon-lit back-alley cool under pressure. Not bubbly and no "
+    "high-pitched or fast-paced genki. A touch warmer and more human, with a "
+    "faint dry half-smile under the words."
     + _CONSISTENT_SPEAKER
 )
 
