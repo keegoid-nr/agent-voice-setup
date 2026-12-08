@@ -13,11 +13,9 @@ help_output="$("$SETUP" --help)"
 grep -Fq -- '--voice NAME' <<<"$help_output"
 git apply --stat "$NO_SERVICE_PATCH" >/dev/null
 [[ ! -e "$REPO_ROOT/patches/agent-voice-mlx-thread.patch" && ! -e "$REPO_ROOT/patches/agent-voice-clone-voice.patch" ]]
-grep -Fq -- '--voice-reference WAV' <<<"$help_output"
-grep -Fq -- '--no-clone' <<<"$help_output"
-grep -Fq -- '--clone ' <<<"$help_output"
-grep -q '^CLONE_VOICES=0$' "$SETUP"  # VoiceDesign is the default; cloning is opt-in
-# The pinned agent-voice server already has the MLX thread and cloned voices, and the no-service patch still applies.
+# Cloning lost a blind listen and is gone: no flag offers it and nothing in setup records or downloads it.
+! grep -Eqi -- '--clone|--voice-reference|clone_model|Base-bf16|freeze_selected_voice' "$SETUP"
+# The pinned agent-voice server has the one-MLX-thread fix and no cloned voices, and the no-service patch still applies.
 pinned_commit="$(sed -n 's/^readonly AGENT_VOICE_COMMIT="\(.*\)"$/\1/p' "$REPO_ROOT/setup.sh")"
 pinned_source="${AGENT_VOICE_SOURCE:-$HOME/.agent-voice/sources/${pinned_commit:0:12}}"
 if [[ -d "$pinned_source/.git" ]]; then
@@ -27,7 +25,8 @@ if [[ -d "$pinned_source/.git" ]]; then
   pinned_tree="$(sed -n "s/^readonly AGENT_VOICE_TREE_SHA256=\"\(.*\)\"$/\1/p" "$REPO_ROOT/setup.sh")"
   [[ "$(git -C "$pinned_source" ls-tree -r "$pinned_commit" | shasum -a 256 | awk "{print \$1}")" == "$pinned_tree" ]] ||
     { echo "AGENT_VOICE_TREE_SHA256 does not match the tree of AGENT_VOICE_COMMIT" >&2; exit 1; }
-  grep -Fq "def clone_voice(" "$patch_check/agent_voice/server.py"
+  grep -Fq "def _on_mlx_thread(" "$patch_check/agent_voice/server.py"
+  ! grep -Fq "clone_voice" "$patch_check/agent_voice/server.py"
   grep -Fq "_on_mlx_thread, _generate_transcription_lines" "$patch_check/agent_voice/server.py"
   git -C "$patch_check" init -q
   git -C "$patch_check" apply --unidiff-zero --check "$NO_SERVICE_PATCH"

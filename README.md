@@ -11,8 +11,6 @@ One-command setup for local agent voice on macOS Apple Silicon:
   its warmer variant).
 - Claude Code progress cues timed like Codex: start, important boundary, and
   closing handoff.
-- The designed voice by default, with its full range and quirks; `--clone`
-  freezes it into one recording instead (see [Cloned voices](#cloned-voices)).
 - A final audible synthesis test that loads Qwen and validates the generated
   WAV. A health response alone is not accepted as proof.
 
@@ -176,36 +174,15 @@ If a patch is refused, LifeOS changed the code around it: update its anchor in
 `lifeos/voice-patches.ts`, run `bun test lifeos/`, and run `--lifeos-only`
 again. Every touched file is backed up under `~/.agent-voice/backups/` first.
 
-## Cloned voices
+## Why not cloned voices
 
-By default the server speaks each voice with Qwen3-TTS VoiceDesign, which
-re-imagines the speaker from its description on every call. That keeps the
-range, emotion and odd little quirks that make a voice a character. The cost is
-some drift: a long reply split across calls can sound like slightly different
-takes of the same person.
-
-`--clone` trades that range for steadiness. Setup has the designed voice read
-one reference line (about 20 seconds), saves it as
-`~/.agent-voice/voices/<voice>.wav` with its transcript in `<voice>.txt`, and
-from then on the server clones that recording with Qwen3-TTS Base (another
-4.3 GB model). It is the same speaker every time, but flatter. In a blind
-listen on eight emotional lines, VoiceDesign won clearly over both the clone and
-a hotter-sampled clone: within a line its pitch moved about 95 Hz above the
-median against about 65 Hz for the clone.
-
-Clone a recording you picked by ear (implies `--clone`):
-
-```bash
-./setup.sh --voice fig_warm_deadpan \
-  --voice-reference my-voice.wav --voice-reference-text my-voice.txt
-```
-
-The server clones any `NAME.wav` + `NAME.txt` pair in the voices directory as
-a voice called `NAME` (listed under `cloned_voices` in `/v1/health`), and a
-clone wins over the designed voice of the same name. To go back to the designed
-voice, move the pair out of that directory. A plain rerun never overwrites or
-deletes a reference. Only clone a voice you have the right to use: a designed
-voice or your own.
+VoiceDesign re-imagines the speaker from its description on every call, so a
+long reply can sound like slightly different takes of the same person. Cloning
+one fixed recording with Qwen3-TTS Base removes that drift, and it was tried:
+setup recorded a reference and the server cloned it. In a blind listen on eight
+emotional lines it lost badly to VoiceDesign. Within a line its pitch moved about
+65 Hz against about 95 Hz, it sounded flat, and the quirks that make the voice a
+character were gone. It was removed rather than kept as an option.
 
 ## Voice audition
 
@@ -295,7 +272,7 @@ the setup-managed Claude hook. Unrelated Claude hooks are preserved.
 The setup pins:
 
 - agent-voice commit `e3edd1bc4380893006b304945884102f5110d29c`,
-  including cloned voices and all MLX work on one long-lived thread, plus the repaired Qwen sampler, continuous cue generation, stable
+  including all MLX work on one long-lived thread, plus the repaired Qwen sampler, continuous cue generation, stable
   per-voice seeding, bounded incremental generation, and phase timing,
   plus the tracked four-voice
   `chesapeake_balanced`/`chesapeake_balanced_female`/`cool_street_deadpan`/`fig_warm_deadpan`

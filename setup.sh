@@ -4,14 +4,10 @@
 set -Eeuo pipefail
 
 readonly AGENT_VOICE_REPO_URL="https://github.com/keegoid/agent-voice.git"
-readonly AGENT_VOICE_COMMIT="e3edd1bc4380893006b304945884102f5110d29c"
-readonly AGENT_VOICE_TREE_SHA256="1d72ba5418a7df0d15fd50c90fae6dc14af911c7e05362f5931b6aed9538ce15"
+readonly AGENT_VOICE_COMMIT="7deef1b7472196559d9c9c74d2b768af9bf729bd"
+readonly AGENT_VOICE_TREE_SHA256="d59c64e7deef31d0e5cc220402deb556941a8ffc3b219a72258ca33e7bea9959"
 readonly QWEN_MODEL_ID="mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-bf16"
 readonly QWEN_MODEL_REVISION="7d3824abff87e49756bb0f83fb5411de75d160c4"
-# Cloned voices: Qwen3-TTS Base copies one fixed reference recording per voice, so the voice is the same
-# person on every call (VoiceDesign re-imagines the speaker from its description each time).
-readonly CLONE_MODEL_ID="mlx-community/Qwen3-TTS-12Hz-1.7B-Base-bf16"
-readonly CLONE_MODEL_REVISION="a6eb4f68e4b056f1215157bb696209bc82a6db48"
 readonly VOICE_SERVER_URL="http://127.0.0.1:8880"
 readonly DEFAULT_VOICE="chesapeake_balanced"
 readonly SETUP_DEFAULT_VOICE="fig_warm_deadpan"
@@ -42,16 +38,6 @@ DRY_RUN=0
 PLAY_TEST=1
 SERVICE_MODE="launchd"
 SELECTED_VOICE="${AGENT_VOICE_SETUP_VOICE:-}"
-# VoiceDesign by default: in a blind listen (2026-12-07) it kept the range, emotion and quirks that
-# cloning flattened. Cloning is opt-in (--clone or --voice-reference) for a voice that must never drift.
-CLONE_VOICES=0
-NO_CLONE_ASKED=0
-VOICE_REFERENCE=""
-VOICE_REFERENCE_TEXT=""
-VOICES_DIR="$STATE_DIR/voices"
-# Spoken once by the designed voice to make its fixed reference: about 15 seconds, calm then lively,
-# so the clone keeps a natural range. Plain words only; nothing personal.
-readonly REFERENCE_LINE="Morning. I already checked the build, and it passed on the first try. Wait, seriously? The test that failed all week is green now? Okay. Deep breath. Here is the plan: I finish the notes, you make coffee, and we ship it before lunch. Probably."
 readonly DEFAULT_AGENT_NAME="Claude Code"
 AGENT_NAME="${AGENT_VOICE_SETUP_NAME:-}"
 STARTUP_PHRASE="${AGENT_VOICE_SETUP_STARTUP_PHRASE-}"
@@ -100,16 +86,6 @@ Options:
                        and hook patches. Run this after every LifeOS upgrade.
   --lifeos-check      Report the LifeOS voice bridge and exit non-zero if any
                        part is missing. Changes nothing.
-  --clone              Freeze the selected voice: record it once and clone that
-                       recording on every call (Qwen3-TTS Base, 4.3 GB). Steadier
-                       speaker, flatter delivery.
-  --voice-reference WAV
-                       Clone this recording as the selected voice (implies
-                       --clone; needs --voice-reference-text).
-  --voice-reference-text TXT
-                       Exact transcript of the --voice-reference recording.
-  --no-clone           The default: re-design the voice on every call
-                       (VoiceDesign only).
   --dry-run           Print the planned operations without changing the laptop.
   --no-play           Generate and validate the test WAV without playing it.
   -h, --help          Show this help.
@@ -210,25 +186,6 @@ parse_args() {
         LIFEOS_MODE="on"
         shift
         ;;
-      --voice-reference)
-        [[ $# -ge 2 ]] || die "missing value for --voice-reference"
-        VOICE_REFERENCE="$2"
-        shift 2
-        ;;
-      --voice-reference-text)
-        [[ $# -ge 2 ]] || die "missing value for --voice-reference-text"
-        VOICE_REFERENCE_TEXT="$2"
-        shift 2
-        ;;
-      --clone)
-        CLONE_VOICES=1
-        shift
-        ;;
-      --no-clone)
-        CLONE_VOICES=0
-        NO_CLONE_ASKED=1
-        shift
-        ;;
       --dry-run)
         DRY_RUN=1
         shift
@@ -251,12 +208,6 @@ parse_args() {
     launchd|session|foreground) ;;
     *) die "invalid service mode: $SERVICE_MODE (expected launchd, session, or foreground)" ;;
   esac
-  if [[ -n "$VOICE_REFERENCE" || -n "$VOICE_REFERENCE_TEXT" ]]; then
-    [[ "$NO_CLONE_ASKED" -eq 0 ]] || die "--voice-reference needs cloned voices; drop --no-clone"
-    CLONE_VOICES=1
-    [[ -f "$VOICE_REFERENCE" ]] || die "--voice-reference is not a file: $VOICE_REFERENCE"
-    [[ -s "$VOICE_REFERENCE_TEXT" ]] || die "--voice-reference-text must be a non-empty file"
-  fi
 }
 
 set_selected_voice_from_choice() {
@@ -492,9 +443,9 @@ prepare_install_source() {
   tar -xf "$source_archive" -C "$patched_source"
   cp "$AGENT_VOICE_OVERLAY/README.md" "$patched_source/README.md"
   cp "$AGENT_VOICE_OVERLAY/agent_voice/voices.py" "$patched_source/agent_voice/voices.py"
-  # The pinned commit runs all MLX work on one thread and serves cloned voices (agent-voice PR #25).
-  grep -Fq "def clone_voice(" "$patched_source/agent_voice/server.py" ||
-    die "the pinned agent-voice server lacks cloned voices"
+  # The pinned commit runs all MLX work on one thread (agent-voice PR #25, kept by #26).
+  grep -Fq "def _on_mlx_thread(" "$patched_source/agent_voice/server.py" ||
+    die "the pinned agent-voice server lacks the one-MLX-thread fix"
   strip_agent_voice_configure_command "$patched_source/scripts/agent-voice"
   for relative in \
     agent_voice/server.py \
@@ -567,12 +518,11 @@ write_install_manifest() {
     --argjson setup_dirty "$setup_dirty" \
     --arg voice "$SELECTED_VOICE" \
     --arg mode "$SERVICE_MODE" \
-    --argjson clone "$([[ "$CLONE_VOICES" -eq 1 ]] && echo true || echo false)" \
     --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     '{repo: $repo, branch: "detached", commit: $commit, dirty: false, synced_at: $at,
       remote: $url, installer: "agent-voice-setup",
       overlay: {repo: $setup, commit: $setup_commit, dirty: $setup_dirty},
-      default_voice: $voice, service_mode: $mode, cloned_voices: $clone}' >"$temp"
+      default_voice: $voice, service_mode: $mode}' >"$temp"
   backup_path "$manifest"
   mv "$temp" "$manifest"
   chmod 644 "$manifest"
@@ -606,9 +556,6 @@ EOF
 
 download_qwen_model() {
   download_model_snapshot "$QWEN_MODEL_ID" "$QWEN_MODEL_REVISION" "Qwen3-TTS VoiceDesign" "4.2 GB"
-  if [[ "$CLONE_VOICES" -eq 1 ]]; then
-    download_model_snapshot "$CLONE_MODEL_ID" "$CLONE_MODEL_REVISION" "Qwen3-TTS Base (cloned voices)" "4.3 GB"
-  fi
 }
 
 download_model_snapshot() {
@@ -1203,7 +1150,6 @@ run_voice_test() {
     would "$AGENT_VOICE_SUMMARY" --voice "$SELECTED_VOICE" --output setup-test.wav \
       "Agent voice is installed. Qwen three T T S is running locally."
     would validate-wav setup-test.wav
-    freeze_selected_voice
     return 0
   fi
 
@@ -1217,7 +1163,6 @@ run_voice_test() {
 
   verify_installed_voice_default
   verify_installed_helper_defaults
-  freeze_selected_voice
 
   wav="$TEMP_ROOT/agent-voice-setup-test.wav"
   if [[ "$PLAY_TEST" -ne 1 ]]; then
@@ -1249,46 +1194,6 @@ print(f"Validated Qwen test WAV: {duration:.2f}s, {channels} channel(s), {path.s
 PY
 }
 
-# Gives the selected voice one fixed reference recording, once: the principal's own (--voice-reference),
-# or a clip the designed voice speaks now. An existing reference is never replaced, so a voice picked by ear
-# survives reinstalls. After this the server speaks the voice by cloning that recording.
-freeze_selected_voice() {
-  local wav="$VOICES_DIR/$SELECTED_VOICE.wav" txt="$VOICES_DIR/$SELECTED_VOICE.txt" staged health
-  [[ "$CLONE_VOICES" -eq 1 ]] || return 0
-  if [[ "$DRY_RUN" -eq 1 ]]; then
-    would freeze-voice "$wav" "${VOICE_REFERENCE:-designed reference clip}"
-    return 0
-  fi
-  install -d -m 700 "$VOICES_DIR"
-  if [[ -n "$VOICE_REFERENCE" ]]; then
-    [[ -f "$wav" ]] && backup_path "$wav"
-    [[ -f "$txt" ]] && backup_path "$txt"
-    install -m 600 "$VOICE_REFERENCE" "$wav.tmp"
-    install -m 600 "$VOICE_REFERENCE_TEXT" "$txt.tmp"
-    mv "$txt.tmp" "$txt"
-    mv "$wav.tmp" "$wav"
-    say "Installed your reference recording for $SELECTED_VOICE"
-  elif [[ -s "$wav" && -s "$txt" ]]; then
-    say "Keeping the existing $SELECTED_VOICE reference: $wav"
-  else
-    say "Recording a fixed reference for $SELECTED_VOICE (the designed voice speaks once)"
-    staged="$TEMP_ROOT/reference.wav"
-    curl -fsS --max-time 300 -o "$staged" -H 'content-type: application/json' \
-      --data "$(jq -n --arg v "$SELECTED_VOICE" --arg t "$REFERENCE_LINE" \
-        '{model: "qwen3-tts", voice: $v, input: $t, response_format: "wav"}')" \
-      "$VOICE_SERVER_URL/v1/audio/speech" || die "could not record the $SELECTED_VOICE reference"
-    [[ "$(head -c 4 "$staged")" == "RIFF" ]] || die "the $SELECTED_VOICE reference is not a WAV file"
-    printf '%s\n' "$REFERENCE_LINE" >"$txt.tmp"
-    chmod 600 "$txt.tmp" "$staged"
-    mv "$txt.tmp" "$txt"
-    mv "$staged" "$wav"
-  fi
-  health="$(curl -fsS --max-time 3 "$VOICE_SERVER_URL/v1/health")"
-  jq -e --arg v "$SELECTED_VOICE" '.cloned_voices | index($v)' <<<"$health" >/dev/null ||
-    die "agent-voice does not list $SELECTED_VOICE as a cloned voice: $health"
-  say "Voice $SELECTED_VOICE now speaks by cloning $wav"
-}
-
 print_summary() {
   say ""
   if [[ "$DRY_RUN" -eq 1 ]]; then
@@ -1299,13 +1204,6 @@ print_summary() {
   say "Voice server: $VOICE_SERVER_URL"
   say "Model: $QWEN_MODEL_ID@$QWEN_MODEL_REVISION"
   say "Default voice: $SELECTED_VOICE"
-  if [[ "$CLONE_VOICES" -eq 1 ]]; then
-    say "Voice reference: $VOICES_DIR/$SELECTED_VOICE.wav (cloned with $CLONE_MODEL_ID; delete it to re-record)"
-  elif [[ -f "$VOICES_DIR/$SELECTED_VOICE.wav" ]]; then
-    say "Note: $VOICES_DIR/$SELECTED_VOICE.wav exists, so the server still clones $SELECTED_VOICE; move it away for the designed voice"
-  else
-    say "Voice: designed per call (VoiceDesign); --clone freezes it into one recording"
-  fi
   say "Service mode: $SERVICE_MODE"
   case "$SERVICE_MODE" in
     launchd)
