@@ -4,7 +4,7 @@
 set -Eeuo pipefail
 
 readonly AGENT_VOICE_REPO_URL="https://github.com/keegoid/agent-voice.git"
-readonly AGENT_VOICE_COMMIT="0b00e27eff92f184e058b61c5483f47498823db0"
+readonly AGENT_VOICE_COMMIT="e3edd1bc4380893006b304945884102f5110d29c"
 readonly AGENT_VOICE_TREE_SHA256="213b2527ab051f794b14a50cb3a95a288f7e256ae20f9734e9a7840b1c0f2d8d"
 readonly QWEN_MODEL_ID="mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-bf16"
 readonly QWEN_MODEL_REVISION="7d3824abff87e49756bb0f83fb5411de75d160c4"
@@ -22,11 +22,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 STATE_DIR="${AGENT_VOICE_HOME:-$HOME/.agent-voice}"
 SOURCE_DIR="$STATE_DIR/sources/${AGENT_VOICE_COMMIT:0:12}"
 NO_SERVICE_PATCH="$SCRIPT_DIR/patches/agent-voice-no-service.patch"
-# Runs all MLX work on one long-lived thread: MLX per-thread state crashed the server when Starlette
-# retired an idle worker thread that had run the model (SIGSEGV in CompilerCache::~CompilerCache).
-MLX_THREAD_PATCH="$SCRIPT_DIR/patches/agent-voice-mlx-thread.patch"
-# Adds cloned voices: <state>/voices/NAME.wav + NAME.txt make voice NAME speak through Qwen3-TTS Base.
-CLONE_VOICE_PATCH="$SCRIPT_DIR/patches/agent-voice-clone-voice.patch"
 AGENT_VOICE_OVERLAY="$SCRIPT_DIR/overlays"
 SESSION_HELPER_SOURCE="$SCRIPT_DIR/scripts/agent-voice-session"
 BACKUP_ID="setup-$(date '+%Y%m%d%H%M%S')-$$"
@@ -485,14 +480,9 @@ prepare_install_source() {
   tar -xf "$source_archive" -C "$patched_source"
   cp "$AGENT_VOICE_OVERLAY/README.md" "$patched_source/README.md"
   cp "$AGENT_VOICE_OVERLAY/agent_voice/voices.py" "$patched_source/agent_voice/voices.py"
-  [[ -f "$MLX_THREAD_PATCH" ]] || die "missing MLX-thread patch: $MLX_THREAD_PATCH"
-  git -C "$patched_source" apply --check "$MLX_THREAD_PATCH" ||
-    die "the MLX-thread patch no longer matches the pinned agent-voice server"
-  git -C "$patched_source" apply "$MLX_THREAD_PATCH"
-  [[ -f "$CLONE_VOICE_PATCH" ]] || die "missing clone-voice patch: $CLONE_VOICE_PATCH"
-  git -C "$patched_source" apply --check "$CLONE_VOICE_PATCH" ||
-    die "the clone-voice patch no longer matches the pinned agent-voice server"
-  git -C "$patched_source" apply "$CLONE_VOICE_PATCH"
+  # The pinned commit runs all MLX work on one thread and serves cloned voices (agent-voice PR #25).
+  grep -Fq "def clone_voice(" "$patched_source/agent_voice/server.py" ||
+    die "the pinned agent-voice server lacks cloned voices"
   strip_agent_voice_configure_command "$patched_source/scripts/agent-voice"
   for relative in \
     agent_voice/server.py \
@@ -521,8 +511,6 @@ install_agent_voice() {
 
   if [[ "$DRY_RUN" -eq 1 ]]; then
     would apply-voice-overlay "$AGENT_VOICE_OVERLAY"
-    would apply-mlx-thread-patch "$MLX_THREAD_PATCH"
-    would apply-clone-voice-patch "$CLONE_VOICE_PATCH"
     if [[ "$SERVICE_MODE" == "launchd" ]]; then
       would patched-agent-voice-install --source-dir verified-source --no-codex-config
     else

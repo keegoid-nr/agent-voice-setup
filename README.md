@@ -292,8 +292,8 @@ the setup-managed Claude hook. Unrelated Claude hooks are preserved.
 
 The setup pins:
 
-- agent-voice commit `0b00e27eff92f184e058b61c5483f47498823db0`,
-  including the repaired Qwen sampler, continuous cue generation, stable
+- agent-voice commit `e3edd1bc4380893006b304945884102f5110d29c`,
+  including cloned voices and all MLX work on one long-lived thread, plus the repaired Qwen sampler, continuous cue generation, stable
   per-voice seeding, bounded incremental generation, and phase timing,
   plus the tracked four-voice
   `chesapeake_balanced`/`chesapeake_balanced_female`/`cool_street_deadpan`/`fig_warm_deadpan`

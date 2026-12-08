@@ -12,25 +12,19 @@ bash -n "$SETUP" "$SESSION_HELPER"
 help_output="$("$SETUP" --help)"
 grep -Fq -- '--voice NAME' <<<"$help_output"
 git apply --stat "$NO_SERVICE_PATCH" >/dev/null
-MLX_THREAD_PATCH="$REPO_ROOT/patches/agent-voice-mlx-thread.patch"
-git apply --stat "$MLX_THREAD_PATCH" >/dev/null
-grep -Fq "_on_mlx_thread(_generate_transcription_lines" "$MLX_THREAD_PATCH"
-grep -Fq "daemon=True" "$MLX_THREAD_PATCH"
-CLONE_VOICE_PATCH="$REPO_ROOT/patches/agent-voice-clone-voice.patch"
-git apply --stat "$CLONE_VOICE_PATCH" >/dev/null
-grep -Fq "def clone_voice(" "$CLONE_VOICE_PATCH"
-grep -Fq "_VOICE_NAME_RE.fullmatch(name)" "$CLONE_VOICE_PATCH"
+[[ ! -e "$REPO_ROOT/patches/agent-voice-mlx-thread.patch" && ! -e "$REPO_ROOT/patches/agent-voice-clone-voice.patch" ]]
 grep -Fq -- '--voice-reference WAV' <<<"$help_output"
 grep -Fq -- '--no-clone' <<<"$help_output"
-# Both patches apply, in order, to the pinned agent-voice server the installer uses.
+# The pinned agent-voice server already has the MLX thread and cloned voices, and the no-service patch still applies.
 pinned_commit="$(sed -n 's/^readonly AGENT_VOICE_COMMIT="\(.*\)"$/\1/p' "$REPO_ROOT/setup.sh")"
 pinned_source="${AGENT_VOICE_SOURCE:-$HOME/.agent-voice/sources/${pinned_commit:0:12}}"
 if [[ -d "$pinned_source/.git" ]]; then
   patch_check="$(mktemp -d)"
-  git -C "$pinned_source" archive "$pinned_commit" agent_voice/server.py | tar -x -C "$patch_check"
+  git -C "$pinned_source" archive "$pinned_commit" agent_voice/server.py install.sh | tar -x -C "$patch_check"
+  grep -Fq "def clone_voice(" "$patch_check/agent_voice/server.py"
+  grep -Fq "_on_mlx_thread, _generate_transcription_lines" "$patch_check/agent_voice/server.py"
   git -C "$patch_check" init -q
-  git -C "$patch_check" apply "$MLX_THREAD_PATCH"
-  git -C "$patch_check" apply --check "$CLONE_VOICE_PATCH"
+  git -C "$patch_check" apply --unidiff-zero --check "$NO_SERVICE_PATCH"
   rm -rf "$patch_check"
 fi
 grep -Fq '"cool_street_deadpan": _COOL_STREET_DEADPAN' \
