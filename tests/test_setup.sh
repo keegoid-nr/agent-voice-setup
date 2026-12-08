@@ -16,6 +16,23 @@ MLX_THREAD_PATCH="$REPO_ROOT/patches/agent-voice-mlx-thread.patch"
 git apply --stat "$MLX_THREAD_PATCH" >/dev/null
 grep -Fq "_on_mlx_thread(_generate_transcription_lines" "$MLX_THREAD_PATCH"
 grep -Fq "daemon=True" "$MLX_THREAD_PATCH"
+CLONE_VOICE_PATCH="$REPO_ROOT/patches/agent-voice-clone-voice.patch"
+git apply --stat "$CLONE_VOICE_PATCH" >/dev/null
+grep -Fq "def clone_voice(" "$CLONE_VOICE_PATCH"
+grep -Fq "_VOICE_NAME_RE.fullmatch(name)" "$CLONE_VOICE_PATCH"
+grep -Fq -- '--voice-reference WAV' <<<"$help_output"
+grep -Fq -- '--no-clone' <<<"$help_output"
+# Both patches apply, in order, to the pinned agent-voice server the installer uses.
+pinned_commit="$(sed -n 's/^readonly AGENT_VOICE_COMMIT="\(.*\)"$/\1/p' "$REPO_ROOT/setup.sh")"
+pinned_source="${AGENT_VOICE_SOURCE:-$HOME/.agent-voice/sources/${pinned_commit:0:12}}"
+if [[ -d "$pinned_source/.git" ]]; then
+  patch_check="$(mktemp -d)"
+  git -C "$pinned_source" archive "$pinned_commit" agent_voice/server.py | tar -x -C "$patch_check"
+  git -C "$patch_check" init -q
+  git -C "$patch_check" apply "$MLX_THREAD_PATCH"
+  git -C "$patch_check" apply --check "$CLONE_VOICE_PATCH"
+  rm -rf "$patch_check"
+fi
 grep -Fq '"cool_street_deadpan": _COOL_STREET_DEADPAN' \
   "$AGENT_VOICE_OVERLAY/agent_voice/voices.py"
 grep -Fq '"fig_warm_deadpan": _FIG_WARM_DEADPAN' \

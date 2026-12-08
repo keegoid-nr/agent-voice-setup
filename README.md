@@ -11,6 +11,9 @@ One-command setup for local agent voice on macOS Apple Silicon:
   its warmer variant).
 - Claude Code progress cues timed like Codex: start, important boundary, and
   closing handoff.
+- One steady voice: setup records the chosen voice once and every later call
+  clones that recording with Qwen3-TTS Base, so it is the same speaker in
+  every sentence (see [Cloned voices](#cloned-voices)).
 - A final audible synthesis test that loads Qwen and validates the generated
   WAV. A health response alone is not accepted as proof.
 
@@ -173,6 +176,34 @@ After every LifeOS upgrade:
 If a patch is refused, LifeOS changed the code around it: update its anchor in
 `lifeos/voice-patches.ts`, run `bun test lifeos/`, and run `--lifeos-only`
 again. Every touched file is backed up under `~/.agent-voice/backups/` first.
+
+## Cloned voices
+
+Qwen3-TTS VoiceDesign re-imagines the speaker from the text description on
+every call, so a long reply split across calls can drift between slightly
+different people. Setup fixes the voice once:
+
+1. The designed voice speaks one reference line (about 15 seconds) and setup
+   saves it as `~/.agent-voice/voices/<voice>.wav` with its transcript in
+   `<voice>.txt`.
+2. From then on the server speaks that voice with Qwen3-TTS Base, cloning the
+   reference on every call. Measured on the eight audition lines, the cloned
+   voice's median pitch stayed in a 43 Hz band against 80 Hz for VoiceDesign,
+   at the same word error rate and speed.
+
+Use a recording you picked by ear instead:
+
+```bash
+./setup.sh --voice fig_warm_deadpan \
+  --voice-reference my-voice.wav --voice-reference-text my-voice.txt
+```
+
+An existing reference is never overwritten by a plain rerun; delete the two
+files to record a new one. Any `NAME.wav` + `NAME.txt` pair in the voices
+directory becomes a voice called `NAME`, listed under `cloned_voices` in
+`/v1/health`. `--no-clone` keeps the old per-call VoiceDesign behavior and
+skips the extra 4.3 GB model. Only clone a voice you have the right to use:
+a designed voice or your own.
 
 ## Voice audition
 
