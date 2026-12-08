@@ -18,6 +18,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 STATE_DIR="${AGENT_VOICE_HOME:-$HOME/.agent-voice}"
 SOURCE_DIR="$STATE_DIR/sources/${AGENT_VOICE_COMMIT:0:12}"
 NO_SERVICE_PATCH="$SCRIPT_DIR/patches/agent-voice-no-service.patch"
+# Runs all MLX work on one long-lived thread: MLX per-thread state crashed the server when Starlette
+# retired an idle worker thread that had run the model (SIGSEGV in CompilerCache::~CompilerCache).
+MLX_THREAD_PATCH="$SCRIPT_DIR/patches/agent-voice-mlx-thread.patch"
 AGENT_VOICE_OVERLAY="$SCRIPT_DIR/overlays"
 SESSION_HELPER_SOURCE="$SCRIPT_DIR/scripts/agent-voice-session"
 BACKUP_ID="setup-$(date '+%Y%m%d%H%M%S')-$$"
@@ -443,6 +446,10 @@ prepare_install_source() {
   tar -xf "$source_archive" -C "$patched_source"
   cp "$AGENT_VOICE_OVERLAY/README.md" "$patched_source/README.md"
   cp "$AGENT_VOICE_OVERLAY/agent_voice/voices.py" "$patched_source/agent_voice/voices.py"
+  [[ -f "$MLX_THREAD_PATCH" ]] || die "missing MLX-thread patch: $MLX_THREAD_PATCH"
+  git -C "$patched_source" apply --check "$MLX_THREAD_PATCH" ||
+    die "the MLX-thread patch no longer matches the pinned agent-voice server"
+  git -C "$patched_source" apply "$MLX_THREAD_PATCH"
   strip_agent_voice_configure_command "$patched_source/scripts/agent-voice"
   for relative in \
     agent_voice/server.py \
@@ -471,6 +478,7 @@ install_agent_voice() {
 
   if [[ "$DRY_RUN" -eq 1 ]]; then
     would apply-voice-overlay "$AGENT_VOICE_OVERLAY"
+    would apply-mlx-thread-patch "$MLX_THREAD_PATCH"
     if [[ "$SERVICE_MODE" == "launchd" ]]; then
       would patched-agent-voice-install --source-dir verified-source --no-codex-config
     else

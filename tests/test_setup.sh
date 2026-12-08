@@ -12,6 +12,10 @@ bash -n "$SETUP" "$SESSION_HELPER"
 help_output="$("$SETUP" --help)"
 grep -Fq -- '--voice NAME' <<<"$help_output"
 git apply --stat "$NO_SERVICE_PATCH" >/dev/null
+MLX_THREAD_PATCH="$REPO_ROOT/patches/agent-voice-mlx-thread.patch"
+git apply --stat "$MLX_THREAD_PATCH" >/dev/null
+grep -Fq "_on_mlx_thread(_generate_transcription_lines" "$MLX_THREAD_PATCH"
+grep -Fq "daemon=True" "$MLX_THREAD_PATCH"
 grep -Fq '"cool_street_deadpan": _COOL_STREET_DEADPAN' \
   "$AGENT_VOICE_OVERLAY/agent_voice/voices.py"
 grep -Fq '"fig_warm_deadpan": _FIG_WARM_DEADPAN' \
