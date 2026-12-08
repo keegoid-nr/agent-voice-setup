@@ -5,7 +5,7 @@ set -Eeuo pipefail
 
 readonly AGENT_VOICE_REPO_URL="https://github.com/keegoid/agent-voice.git"
 readonly AGENT_VOICE_COMMIT="e3edd1bc4380893006b304945884102f5110d29c"
-readonly AGENT_VOICE_TREE_SHA256="213b2527ab051f794b14a50cb3a95a288f7e256ae20f9734e9a7840b1c0f2d8d"
+readonly AGENT_VOICE_TREE_SHA256="1d72ba5418a7df0d15fd50c90fae6dc14af911c7e05362f5931b6aed9538ce15"
 readonly QWEN_MODEL_ID="mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-bf16"
 readonly QWEN_MODEL_REVISION="7d3824abff87e49756bb0f83fb5411de75d160c4"
 # Cloned voices: Qwen3-TTS Base copies one fixed reference recording per voice, so the voice is the same

@@ -21,6 +21,10 @@ pinned_source="${AGENT_VOICE_SOURCE:-$HOME/.agent-voice/sources/${pinned_commit:
 if [[ -d "$pinned_source/.git" ]]; then
   patch_check="$(mktemp -d)"
   git -C "$pinned_source" archive "$pinned_commit" agent_voice/server.py install.sh | tar -x -C "$patch_check"
+  # The commit pin and the tree checksum pin move together; a stale checksum only fails at install time otherwise.
+  pinned_tree="$(sed -n "s/^readonly AGENT_VOICE_TREE_SHA256=\"\(.*\)\"$/\1/p" "$REPO_ROOT/setup.sh")"
+  [[ "$(git -C "$pinned_source" ls-tree -r "$pinned_commit" | shasum -a 256 | awk "{print \$1}")" == "$pinned_tree" ]] ||
+    { echo "AGENT_VOICE_TREE_SHA256 does not match the tree of AGENT_VOICE_COMMIT" >&2; exit 1; }
   grep -Fq "def clone_voice(" "$patch_check/agent_voice/server.py"
   grep -Fq "_on_mlx_thread, _generate_transcription_lines" "$patch_check/agent_voice/server.py"
   git -C "$patch_check" init -q
