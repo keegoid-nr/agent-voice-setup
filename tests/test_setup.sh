@@ -15,6 +15,8 @@ git apply --stat "$NO_SERVICE_PATCH" >/dev/null
 [[ ! -e "$REPO_ROOT/patches/agent-voice-mlx-thread.patch" && ! -e "$REPO_ROOT/patches/agent-voice-clone-voice.patch" ]]
 grep -Fq -- '--voice-reference WAV' <<<"$help_output"
 grep -Fq -- '--no-clone' <<<"$help_output"
+grep -Fq -- '--clone ' <<<"$help_output"
+grep -q '^CLONE_VOICES=0$' "$SETUP"  # VoiceDesign is the default; cloning is opt-in
 # The pinned agent-voice server already has the MLX thread and cloned voices, and the no-service patch still applies.
 pinned_commit="$(sed -n 's/^readonly AGENT_VOICE_COMMIT="\(.*\)"$/\1/p' "$REPO_ROOT/setup.sh")"
 pinned_source="${AGENT_VOICE_SOURCE:-$HOME/.agent-voice/sources/${pinned_commit:0:12}}"

@@ -42,7 +42,10 @@ DRY_RUN=0
 PLAY_TEST=1
 SERVICE_MODE="launchd"
 SELECTED_VOICE="${AGENT_VOICE_SETUP_VOICE:-}"
-CLONE_VOICES=1
+# VoiceDesign by default: in a blind listen (2026-12-07) it kept the range, emotion and quirks that
+# cloning flattened. Cloning is opt-in (--clone or --voice-reference) for a voice that must never drift.
+CLONE_VOICES=0
+NO_CLONE_ASKED=0
 VOICE_REFERENCE=""
 VOICE_REFERENCE_TEXT=""
 VOICES_DIR="$STATE_DIR/voices"
@@ -97,13 +100,16 @@ Options:
                        and hook patches. Run this after every LifeOS upgrade.
   --lifeos-check      Report the LifeOS voice bridge and exit non-zero if any
                        part is missing. Changes nothing.
+  --clone              Freeze the selected voice: record it once and clone that
+                       recording on every call (Qwen3-TTS Base, 4.3 GB). Steadier
+                       speaker, flatter delivery.
   --voice-reference WAV
-                       Use this recording as the selected voice's fixed
-                       reference (needs --voice-reference-text).
+                       Clone this recording as the selected voice (implies
+                       --clone; needs --voice-reference-text).
   --voice-reference-text TXT
                        Exact transcript of the --voice-reference recording.
-  --no-clone           Keep re-designing the voice on every call (VoiceDesign
-                       only); skips the 4.3 GB clone model.
+  --no-clone           The default: re-design the voice on every call
+                       (VoiceDesign only).
   --dry-run           Print the planned operations without changing the laptop.
   --no-play           Generate and validate the test WAV without playing it.
   -h, --help          Show this help.
@@ -214,8 +220,13 @@ parse_args() {
         VOICE_REFERENCE_TEXT="$2"
         shift 2
         ;;
+      --clone)
+        CLONE_VOICES=1
+        shift
+        ;;
       --no-clone)
         CLONE_VOICES=0
+        NO_CLONE_ASKED=1
         shift
         ;;
       --dry-run)
@@ -241,7 +252,8 @@ parse_args() {
     *) die "invalid service mode: $SERVICE_MODE (expected launchd, session, or foreground)" ;;
   esac
   if [[ -n "$VOICE_REFERENCE" || -n "$VOICE_REFERENCE_TEXT" ]]; then
-    [[ "$CLONE_VOICES" -eq 1 ]] || die "--voice-reference needs cloned voices; drop --no-clone"
+    [[ "$NO_CLONE_ASKED" -eq 0 ]] || die "--voice-reference needs cloned voices; drop --no-clone"
+    CLONE_VOICES=1
     [[ -f "$VOICE_REFERENCE" ]] || die "--voice-reference is not a file: $VOICE_REFERENCE"
     [[ -s "$VOICE_REFERENCE_TEXT" ]] || die "--voice-reference-text must be a non-empty file"
   fi
@@ -1289,6 +1301,10 @@ print_summary() {
   say "Default voice: $SELECTED_VOICE"
   if [[ "$CLONE_VOICES" -eq 1 ]]; then
     say "Voice reference: $VOICES_DIR/$SELECTED_VOICE.wav (cloned with $CLONE_MODEL_ID; delete it to re-record)"
+  elif [[ -f "$VOICES_DIR/$SELECTED_VOICE.wav" ]]; then
+    say "Note: $VOICES_DIR/$SELECTED_VOICE.wav exists, so the server still clones $SELECTED_VOICE; move it away for the designed voice"
+  else
+    say "Voice: designed per call (VoiceDesign); --clone freezes it into one recording"
   fi
   say "Service mode: $SERVICE_MODE"
   case "$SERVICE_MODE" in
